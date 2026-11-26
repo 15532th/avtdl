@@ -6,6 +6,7 @@ from typing import List, Optional
 import pytest
 
 from avtdl.core.config import SettingsSection
+from avtdl.core.formatters import MissingPlaceholderError
 from avtdl.core.interfaces import Record, TextRecord
 from avtdl.core.runtime import RuntimeContext
 from avtdl.plugins.execute.run_command import Command, CommandConfig, CommandEntity
@@ -75,11 +76,11 @@ async def test_exit1(text_record):
 class TestCommandArgs:
 
     @staticmethod
-    def args_for(entity: CommandEntity, record: Record) -> List[str]:
+    def args_for(entity: CommandEntity, record: Record, raise_if_missing: bool = False) -> List[str]:
         ctx = create_runtime_context()
         config = CommandConfig(name='test')
         actor = Command(config, [entity], ctx)
-        args = actor.args_for(entity, record)
+        args = actor.args_for(entity, record, raise_if_missing)
         return args
 
     @staticmethod
@@ -121,6 +122,11 @@ class TestPlaceholders(TestCommandArgs):
         result = self.args_for(entity, feed_record)
         assert result == ['yt-dlp', '--add-header', 'Referer:https://example.com',
                           'https://example.com/1.html', '--output', '[example.com] #1 (1).%(ext)s']
+
+    def test_missing_placeholder_exception(self, text_record):
+        entity = CommandEntity(name='test', command='echo {text} {image}')
+        with pytest.raises(MissingPlaceholderError):
+            self.args_for(entity, text_record, raise_if_missing=True)
 
     def test_missing_placeholder_unchanged(self, text_record):
         entity = CommandEntity(name='test', command='echo {text} {image}')

@@ -12,7 +12,7 @@ from pydantic import field_validator
 from avtdl.core import utils
 from avtdl.core.actions import TaskAction, TaskActionConfig, TaskActionEntity
 from avtdl.core.config import Plugins
-from avtdl.core.formatters import Fmt, sanitize_filename
+from avtdl.core.formatters import Fmt, MissingPlaceholderError, sanitize_filename
 from avtdl.core.interfaces import Event, EventType, Record
 from avtdl.core.request import HttpClient
 from avtdl.core.runtime import RuntimeContext, TaskStatus
@@ -37,6 +37,8 @@ class CommandEntity(TaskActionEntity):
     """filename to write executed process output to. If not defined, it is generated automatically based on command and entity name"""
     static_placeholders: Dict[str, str] = {}
     """parts of `command` string that will be replaced with provided values, defined as mapping `'placeholder': 'replacement string'`. Intended to allow reusing same `command` template for multiple entities"""
+    ignore_missing_placeholders: bool = False
+    """execute command even if placeholder value is missing or not set for a given record. When disabled missing placeholder is considered execution failure"""
     forward_failed: bool = False
     """emit currently processed record down the chain if the subprocess returned non-zero exit code. Can be used to define fallback command in case this one fails"""
     report_failed: bool = True
@@ -110,7 +112,7 @@ class Command(TaskAction):
         super().__init__(conf, entities, ctx)
         self.done_callbacks: List[Callable[[Process, CommandEntity, Record], None]] = []
 
-    def args_for(self, entity: CommandEntity, record: Record):
+    def args_for(self, entity: CommandEntity, record: Record, raise_if_missing: bool = False) -> List[str]:
         '''
         Fill entity.command with placeholders
 
@@ -128,7 +130,7 @@ class Command(TaskAction):
             raise
         new_args = []
         for arg in args:
-            new_arg = Fmt.format(arg, record, tz=entity.timezone)
+            new_arg = Fmt.format(arg, record, tz=entity.timezone, raise_if_missing=raise_if_missing)
             new_args.append(new_arg)
         return new_args
 
@@ -176,6 +178,16 @@ class Command(TaskAction):
         task_id = self._generate_task_id(entity, record, command_line)
         logger.debug(f'executing command "{command_line}" for record {record!r}')
         info.set_status(f'{command_line}', record)
+
+        if not entity.ignore_missing_placeholders:
+            try:
+                self.args_for(entity, record, raise_if_missing=True)
+            except MissingPlaceholderError as e:
+                logger.info(f'[{entity.name}] aborting command execution: {e}')
+                if entity.report_failed:
+                    text = f'[{entity.name}] command "{command_line}" was not executed: {e}'
+                    event = Event(event_type=EventType.error, text=text, record=record)
+                    self.on_record(entity, event)
 
         if entity.report_started:
             event = Event(event_type=EventType.started, text=f'Running command: {command_line}', record=record)

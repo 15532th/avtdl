@@ -173,12 +173,16 @@ class OutputFormat(str, Enum):
         return item in cls.__members__.values()
 
 
+class MissingPlaceholderError(Exception):
+    """Raised by Fmt.format when record is missing field used in format string"""
+
+
 class Fmt:
     """Helper class to interpolate format string from config using data from Record"""
 
     @classmethod
     def format(cls, fmt: str, record: Record, missing: Optional[str] = None, tz: Optional[datetime.tzinfo] = None,
-               sanitize: bool = False, extra: Optional[Dict[str, Any]] = None) -> str:
+               sanitize: bool = False, extra: Optional[Dict[str, Any]] = None, raise_if_missing: bool = False) -> str:
         """Take string with placeholders like {field} and replace them with record fields"""
         logger = logging.getLogger().getChild('format')
         result = cls.strftime(fmt, datetime.datetime.now(tz))
@@ -197,7 +201,9 @@ class Fmt:
                 value = cls.format_value(value, sanitize)
                 result = result.replace(placeholder, value)
             else:
-                if missing is not None:
+                if raise_if_missing:
+                    raise MissingPlaceholderError(f'field "{placeholder}" is absent in record "{record!r}"')
+                elif missing is not None:
                     result = result.replace(placeholder, missing)
                 else:
                     logger.warning(
