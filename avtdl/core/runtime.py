@@ -188,7 +188,7 @@ class TasksController:
         if task in self.tasks:
             raise RuntimeError(f'newly created task {task} is already monitored')
         self.tasks.add(task)
-        self._info[task] = _info
+        self._info[task] = _info or TaskStatus(None, None)
         return task
 
     async def check_done_tasks(self, done: set[asyncio.Task]) -> None:
@@ -204,8 +204,9 @@ class TasksController:
             self.tasks.discard(task)
             info = self._info.pop(task)
             if info is not None:
-                info.done_at = utcnow()
-                self._done_tasks_info.append(info)
+                if not info in self._info.values(): # one TaskInfo instance can be used in multiple tasks
+                    info.done_at = utcnow()
+                    self._done_tasks_info.append(info)
 
     async def monitor_tasks(self) -> None:
         while not self.termination_required:
