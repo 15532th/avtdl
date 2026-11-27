@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import logging
 import signal
 from collections import defaultdict, deque
@@ -11,7 +12,7 @@ from pydantic import Field
 
 from avtdl.core.interfaces import Record
 from avtdl.core.state import StateSerializer
-from avtdl.core.utils import DictRootModel
+from avtdl.core.utils import DictRootModel, utcnow
 
 Subscription = Callable[[str, Record], None]
 SubscriptionsMapping = Dict[str, List[Subscription]]
@@ -152,6 +153,7 @@ class TaskStatus:
     entity: Optional[str]
     status: str = ''
     record: Optional[Record] = None
+    done_at: Optional[datetime.datetime] = None  # set by TaskController
 
     def set_status(self, status: str, record: Optional[Record] = ...):  # type: ignore
         self.status = status
@@ -178,6 +180,7 @@ class TasksController:
         self.terminated_action = TerminatedAction.EXIT
         self.tasks: set[asyncio.Task] = set()
         self._info: Dict[asyncio.Task, Optional[TaskStatus]] = {}
+        self._done_tasks_info: deque[TaskStatus] = deque(maxlen=10)
 
     def create_task(self, coro: Coroutine, *, name: Optional[str] = None,
                     _info: Optional[TaskStatus] = None) -> asyncio.Task:
@@ -199,7 +202,10 @@ class TasksController:
             except asyncio.CancelledError:
                 self.logger.debug(f'task "{task.get_name()}" cancelled')
             self.tasks.discard(task)
-            self._info.pop(task)
+            info = self._info.pop(task)
+            if info is not None:
+                info.done_at = utcnow()
+                self._done_tasks_info.append(info)
 
     async def monitor_tasks(self) -> None:
         while not self.termination_required:
@@ -250,13 +256,10 @@ class TasksController:
         return self.terminated_action
 
     def get_status(self) -> List[TaskStatus]:
-        return [status for status in self._info.values() if status is not None]
+        tasks_statuses = [status for status in self._info.values() if status is not None]
+        tasks_statuses.extend(self._done_tasks_info)
+        return tasks_statuses
 
-    def get_task_status(self, task_name: str) -> Optional[TaskStatus]:
-        for task, task_info in self._info.items():
-            if task.get_name() == task_name:
-                return task_info
-        return None
 
 class RuntimeContext:
     def __init__(self, bus: MessageBus, controller: TasksController):

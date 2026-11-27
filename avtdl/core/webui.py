@@ -15,6 +15,7 @@ from avtdl.core.actors import Actor
 from avtdl.core.cache import FileCache
 from avtdl.core.chain import Chain
 from avtdl.core.config import ConfigParser, ConfigurationError, SettingsSection
+from avtdl.core.formatters import Fmt
 from avtdl.core.info import get_known_plugins, get_plugin_type, render_markdown
 from avtdl.core.interfaces import AbstractRecordsStorage, Record
 from avtdl.core.plugins import Plugins
@@ -284,14 +285,15 @@ Configuration contains {len(self.actors)} actors and {len(self.chains)} chains, 
     def render_status_data(status_list: List[TaskStatus], include_empty: bool = False) -> dict:
         if not status_list:
             return {}
-        headers = ['Actor', 'Entity', 'Info', 'Record']
+        headers = ['Actor', 'Entity', 'Info', 'Record', 'Completed']
         unsorted_data: dict = defaultdict(lambda: {'headers': headers, 'rows': []})
         for status in status_list:
             if not include_empty and status.is_empty():
                 continue
             record = record_preview(status.record) if status.record else ''
             actor_type = get_plugin_type(status.actor or 'other') or 'Other'
-            row = [status.actor, status.entity, status.status, record]
+            completion_timestamp = Fmt.date(status.done_at) if status.done_at is not None else ''
+            row = [status.actor, status.entity, status.status, record, completion_timestamp]
             unsorted_data[actor_type]['rows'].append(row)
         sorted_data = sorted(((k, v) for k, v in unsorted_data.items()), key=lambda x: x[0])
         data: dict = defaultdict(lambda: {'headers': headers, 'rows': []})
