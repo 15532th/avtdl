@@ -191,6 +191,13 @@ class TasksController:
         self._info[task] = _info or TaskStatus(None, None)
         return task
 
+    def get_current_task_info(self) -> Optional[TaskStatus]:
+        """returns TaskStatus of currently running task (if it has one)"""
+        task = asyncio.current_task()
+        if task is None:
+            return None
+        return self._info.get(task, None)
+
     async def check_done_tasks(self, done: set[asyncio.Task]) -> None:
         for task in done:
             if not task.done():

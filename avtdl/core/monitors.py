@@ -82,17 +82,17 @@ class BaseTaskMonitor(Monitor):
             await asyncio.sleep(current_step_delay)
         info.clear()
         self.logger.info(f'starting task for {info.actor}.{info.entity}')
-        coro = self.run_for(entity, info=info)
+        coro = self.run_for(entity)
         _ = self.controller.create_task(coro, name=name, _info=info)
 
     @abstractmethod
-    async def run_for(self, entity: TaskMonitorEntity, info: TaskStatus):
+    async def run_for(self, entity: TaskMonitorEntity):
         '''Task for a specific entity that should check for new records based on update_interval and call self.on_record() for each'''
 
 
 class TaskMonitor(BaseTaskMonitor):
 
-    async def run_for(self, entity: TaskMonitorEntity, info: TaskStatus):
+    async def run_for(self, entity: TaskMonitorEntity):
         while True:
             try:
                 await self.run_once(entity)
@@ -277,23 +277,25 @@ class HttpTaskMonitor(BaseTaskMonitor):
         _ = self.controller.create_task(self.clients.ensure_closed(), name=name)
         await super().run()
 
-    async def run_for(self, entity: HttpTaskMonitorEntity, info: TaskStatus):
+    async def run_for(self, entity: HttpTaskMonitorEntity):
         try:
             client = self._get_client(entity)
             while True:
-                await self.run_once(entity, client, info)
+                await self.run_once(entity, client)
                 await asyncio.sleep(entity.update_interval)
         except Exception:
             self.logger.exception(f'unexpected error in task for entity {entity.name}, task terminated')
 
-    async def run_once(self, entity: TaskMonitorEntity, client: HttpClient, info: TaskStatus):
+    async def run_once(self, entity: TaskMonitorEntity, client: HttpClient):
         records = await self.get_new_records(entity, client)
         for record in records:
             self.on_record(entity, record)
-        self.set_status(entity, records, info)
+        self.set_status(entity, records)
 
-    @staticmethod
-    def set_status(entity: TaskMonitorEntity, records: Sequence[Record], info: TaskStatus):
+    def set_status(self, entity: TaskMonitorEntity, records: Sequence[Record]):
+        info = self.controller.get_current_task_info()
+        if info is None:
+            return
         status = 'last update {} with {} new record{}, update interval {}'
         info.set_status(status.format(
             utcnow().isoformat(sep=" ", timespec="seconds"),
