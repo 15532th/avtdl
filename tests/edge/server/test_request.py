@@ -82,6 +82,19 @@ http_test_cases = [
             }
         ]
     },
+
+    # server responding with a long response header
+    {
+        "method": "GET",
+        "path": "/response-with-long-header",
+        "payloads": [
+            {
+                "headers": {"X-Test": "a" * 9000},
+                "expected_request": {
+                }
+            }
+        ]
+    },
 ]
 
 

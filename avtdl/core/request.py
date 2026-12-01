@@ -646,7 +646,11 @@ class AioHttpClient(HttpClient):
 
         netscape_cookies = load_cookies(cookies_file)
         cookies = convert_cookiejar(netscape_cookies) if netscape_cookies else None
-        session = aiohttp.ClientSession(cookie_jar=cookies, headers=headers)
+        session = aiohttp.ClientSession(cookie_jar=cookies,
+                                        headers=headers,
+                                        max_field_size=2**16,
+                                        max_line_size=2**16
+                                        )
         self.session = session
 
     async def close(self) -> None:
