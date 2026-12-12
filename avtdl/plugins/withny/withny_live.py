@@ -3,12 +3,10 @@ import datetime
 import logging
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
-import dateutil.parser
 from pydantic import Field, FilePath, PositiveInt, SerializeAsAny, field_validator
 
 from avtdl.core.actions import TaskAction, TaskActionConfig, TaskActionEntity
-from avtdl.core.cookies import AnotherCookieJar, AnotherCurlCffiCookieJar, CookieStoreError, \
-    load_cookies, save_cookies
+from avtdl.core.cookies import AnotherCookieJar, AnotherCurlCffiCookieJar, load_cookies
 from avtdl.core.db import BaseDbConfig, RecordDB
 from avtdl.core.interfaces import Event, EventType, Record
 from avtdl.core.plugins import Plugins
@@ -30,85 +28,26 @@ class WithnyLiveErrorEvent(Event):
         return f'Processing stream {self.record.stream_id} failed: {self.text}\n[{self.record.name}] {self.record.title}\n{self.record.url}'
 
 
-def timestamp_now_ms() -> float:
-    return datetime.datetime.now().timestamp() * 1000
-
-
-class SessionToken:
-
-    def __init__(self, access_token: str, expires: datetime.datetime):
-        self.access_token = access_token
-        self.expires = expires
-
-    def expired(self) -> bool:
-        return self.expires <= utcnow()
-
-    @classmethod
-    def from_json(cls, data: dict) -> 'SessionToken':
-        expires = dateutil.parser.parse(data['expires'])
-        access_token = data['accessToken']
-        return cls(access_token=access_token, expires=expires)
-
-
-def has_expired(expiration_timestamp: str) -> bool:
-    return int(expiration_timestamp) < timestamp_now_ms() + 60000
+AUTH_COOKIES = ['__Host-withny.sid']
+OLD_AUTH_COOKIES = ['__Secure-next-auth.session-token', '__Host-next-auth.csrf-token', 'auth._token.local', 'auth._refresh_token.local']
 
 
 def check_old_auth_cookies(jar: AnotherCookieJar):
-    """Check if client's cookie jar contains authorization cookies in old format"""
-    auth_cookies = ['__Secure-next-auth.session-token', '__Host-next-auth.csrf-token']
-    old_auth_cookies = ['auth._token.local', 'auth._refresh_token.local']
-    if not all(
-            jar.get(name) is not None for name in auth_cookies
-    ) and any(
-        jar.get(name) is not None for name in old_auth_cookies
-    ):
+    """Check if client's cookie jar contains authorization cookies in old format, and raise ValueError if so"""
+    if any(jar.get(name) is not None for name in OLD_AUTH_COOKIES):
         raise ValueError(f'Cookies are using old auth format. Export new cookies from a browser while logged in.')
-    else:
-        return
-
 
 def check_auth_cookies(jar: AnotherCookieJar):
-    """Check if client's cookie jar contains authorization cookies in new format"""
-    auth_cookies = ['__Secure-next-auth.session-token', '__Host-next-auth.csrf-token']
-    if not all(jar.get(name) is not None for name in auth_cookies):
-        raise ValueError(f'Cookies are missing login information. Export new cookies from a browser while logged in.')
-    else:
-        return
-
-
-async def refresh_session(client: HttpClient, logger: logging.Logger) -> Optional[SessionToken]:
-    """Request new session token, store next-auth cookies in client's cookie jar"""
-    try:
-        check_old_auth_cookies(client.cookie_jar)
-        check_auth_cookies(client.cookie_jar)
-    except ValueError as e:
-        logger.warning(f'failed to get session token: {e}')
-        return None
-    url = 'https://www.withny.fun/api/auth/session'
-    headers = {'Referer': 'https://www.withny.fun/',
-               'Origin': 'https: // www.withny.fun',
-               'Content-Type': 'application/json'}
-    result = await client.request_json(url, method='GET', headers=headers, settings=RetrySettings(retry_times=1))
-    if result is None:
-        return None
-    try:
-        if not isinstance(result, dict):
-            raise ValueError('unexpected response format')
-        new_auth = SessionToken.from_json(result)
-        return new_auth
-    except Exception as e:
-        logger.exception(
-            f'[login] failed to get session key: error when parsing response: {type(e)}, {e}. Raw response: {result}')
-        return None
+    """Check that cookie jar contains authorization cookies"""
+    if not all(jar.get(name) is not None for name in AUTH_COOKIES):
+        raise ValueError('cookies are missing login information. Export new cookies from a browser while logged in.')
 
 
 async def fetch_stream_url(client: HttpClient,
                            logger: logging.Logger,
-                           stream_id: str,
-                           session: SessionToken) -> Optional[str]:
+                           stream_id: str) -> Optional[str]:
     url = f'https://www.withny.fun/api/streams/{stream_id}/playback-url'
-    headers = {'Referer': url, 'Authorization': f'Bearer {session.access_token}'}
+    headers = {'Referer': url}
     result = await client.request_json(url, headers=headers, settings=RetrySettings(retry_times=2))
     if result is None:
         return None
@@ -163,6 +102,11 @@ class WithnyLiveEntity(TaskActionEntity):
             check_old_auth_cookies(another_jar)
         except ValueError as e:
             raise ValueError(f'\n    {e}')
+        try:
+            check_auth_cookies(another_jar)
+        except ValueError:
+            logger = logging.getLogger().getChild('withny.live').getChild('cookies')
+            logger.info(f'cookies in "{path}" are missing login information')
         return path
 
 
@@ -182,7 +126,6 @@ class WithnyLive(TaskAction):
         self.conf: WithnyLiveConfig
         self.state_storage = StateStorage()
         self.db = RecordDB(conf.db_path, logger=self.logger.getChild('db'))
-        self.sessions: Dict[str, SessionToken] = {}
 
     async def request_json(self, url: str,
                            base_update_interval: float,
@@ -237,20 +180,6 @@ class WithnyLive(TaskAction):
                     self.logger.warning(f'record {updated_record} should be live but is scheduled: id={updated_record.schedule_id}, scheduled={updated_record.scheduled}')
 
         return updated_record, update_interval
-
-    async def ensure_session(self, client: HttpClient, entity: WithnyLiveEntity) -> Optional[SessionToken]:
-        session = self.sessions.get(entity.name)
-        if session is not None and not session.expired():
-            return session
-        new_session = await refresh_session(client, self.logger)
-        if new_session is None:
-            return None
-        self.logger.debug(f'[{entity.name}] storing refreshed cookies to "{entity.cookies_file}"')
-        try:
-            save_cookies(client.cookie_jar, str(entity.cookies_file))
-        except CookieStoreError as e:
-            self.logger.warning(f'[{entity.name}] {e}')
-        return new_session
 
     async def handle_record_task(self, logger: logging.Logger, client: HttpClient, entity: WithnyLiveEntity,
                                  record: Record, info: TaskStatus) -> None:
@@ -309,12 +238,7 @@ class WithnyLive(TaskAction):
             return
 
         # stream is now live for sure, try fetching stream_url
-        auth = await self.ensure_session(client, entity)
-        if not auth:
-            self.logger.warning(f'login failed, aborting processing')
-            self.on_record(entity, WithnyLiveErrorEvent(text='login failed', record=record))
-            return
-        stream_url = await fetch_stream_url(client, self.logger, record.stream_id, auth)
+        stream_url = await fetch_stream_url(client, self.logger, record.stream_id)
         if stream_url is None:
             self.logger.warning(f'failed to fetch stream_url for stream {record.stream_id}')
             self.on_record(entity, WithnyLiveErrorEvent(text='retrieving playlist url failed', record=record))
